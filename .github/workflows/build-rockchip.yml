@@ -79,9 +79,6 @@ jobs:
           # Nikki (Mihomo)
           src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
 
-          # PassWall2
-          src-git passwall2 https://github.com/xiaorouji/openwrt-passwall2.git
-
           # SmartDNS / 其他常用 luci 扩展一般 feeds 自带
           EOF
 
@@ -95,6 +92,7 @@ jobs:
       - name: 更新并安装 feeds
         run: |
           cd openwrt
+          git clone --depth 1 https://github.com/xiaorouji/openwrt-passwall2.git package/passwall2
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
