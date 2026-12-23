@@ -76,8 +76,11 @@ jobs:
           cd /workdir/openwrt
           cat >> feeds.conf.default <<'EOF'
 
-          # OpenClash
-          src-git openclash https://github.com/vernesong/OpenClash.git
+          # Nikki (Mihomo)
+          src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
+
+          # PassWall2
+          src-git passwall2 https://github.com/xiaorouji/openwrt-passwall2.git
 
           # SmartDNS / 其他常用 luci 扩展一般 feeds 自带
           EOF
