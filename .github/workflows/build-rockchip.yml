@@ -92,7 +92,7 @@ jobs:
       - name: 更新并安装 feeds
         run: |
           cd openwrt
-          git clone --depth 1 https://github.com/xiaorouji/openwrt-passwall2.git package/passwall2
+          git clone --depth 1 https://github.com/Openwrt-Passwall/openwrt-passwall2.git package/passwall2
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
