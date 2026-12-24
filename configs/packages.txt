@@ -1,29 +1,21 @@
 
 # =========================================================
-# 防火墙 / NFTables（核心配置）
+# Firewall4 / NFTables
 # =========================================================
 
-# 禁用旧版 firewall3
 # CONFIG_PACKAGE_firewall is not set
-
-# 禁用旧版 iptables FullCone NAT
 # CONFIG_PACKAGE_iptables-mod-fullconenat is not set
 
-# 启用 firewall4
 CONFIG_PACKAGE_firewall4=y
 CONFIG_PACKAGE_nftables-json=y
 CONFIG_PACKAGE_luci-app-firewall=y
 
-# NFTables 内核模块
 CONFIG_PACKAGE_kmod-nft-core=y
 CONFIG_PACKAGE_kmod-nft-nat=y
 CONFIG_PACKAGE_kmod-nft-fib=y
 CONFIG_PACKAGE_kmod-nft-tproxy=y
 CONFIG_PACKAGE_kmod-nft-socket=y
 CONFIG_PACKAGE_kmod-nft-offload=y
-
-# iptables NFT 兼容层
-CONFIG_PACKAGE_iptables-nft=y
 
 # =========================================================
 # 内核 / USB / 文件系统
@@ -44,6 +36,7 @@ CONFIG_PACKAGE_kmod-nls-utf8=y
 CONFIG_PACKAGE_block-mount=y
 CONFIG_PACKAGE_lsblk=y
 CONFIG_PACKAGE_fdisk=y
+CONFIG_PACKAGE_e2fsprogs=y
 
 # =========================================================
 # LuCI 基础
@@ -52,6 +45,8 @@ CONFIG_PACKAGE_fdisk=y
 CONFIG_PACKAGE_luci=y
 CONFIG_PACKAGE_luci-ssl=y
 CONFIG_PACKAGE_luci-theme-argon=y
+
+CONFIG_LUCI_LANG_zh_Hans=y
 
 # =========================================================
 # 常用 LuCI 应用
@@ -73,7 +68,6 @@ CONFIG_PACKAGE_luci-app-zerotier=y
 CONFIG_PACKAGE_nikki=y
 CONFIG_PACKAGE_luci-app-nikki=y
 
-CONFIG_PACKAGE_coreutils=y
 CONFIG_PACKAGE_coreutils-nohup=y
 CONFIG_PACKAGE_bash=y
 CONFIG_PACKAGE_curl=y
@@ -93,16 +87,10 @@ CONFIG_PACKAGE_kmod-dummy=y
 
 CONFIG_PACKAGE_luci-app-passwall2=y
 
-# 优先使用 NFTables 后端
-# 具体选项以当前 PassWall2 Makefile 为准
-CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Nftables_Transparent_Proxy=y
-# CONFIG_PACKAGE_luci-app-passwall2_INCLUDE_Iptables_Transparent_Proxy is not set
-
 # =========================================================
-# DNS
+# DNS / SmartDNS
 # =========================================================
 
-# 使用功能完整的 dnsmasq
 # CONFIG_PACKAGE_dnsmasq is not set
 CONFIG_PACKAGE_dnsmasq-full=y
 
@@ -110,20 +98,23 @@ CONFIG_PACKAGE_smartdns=y
 CONFIG_PACKAGE_luci-app-smartdns=y
 
 # =========================================================
-# 网络工具
+# 网络工具 / 远程组网
 # =========================================================
 
 CONFIG_PACKAGE_zerotier=y
+CONFIG_PACKAGE_ethtool=y
+CONFIG_PACKAGE_tcpdump=y
+CONFIG_PACKAGE_bind-dig=y
 
 # =========================================================
-# 终端 / 监控
+# 终端 / 系统监控
 # =========================================================
 
 CONFIG_PACKAGE_htop=y
 CONFIG_PACKAGE_nano=y
 
 # =========================================================
-# 禁用不需要的代理插件
+# 禁用其他代理插件
 # =========================================================
 
 # CONFIG_PACKAGE_luci-app-passwall is not set
@@ -131,9 +122,10 @@ CONFIG_PACKAGE_nano=y
 # CONFIG_PACKAGE_luci-app-v2raya is not set
 # CONFIG_PACKAGE_v2raya is not set
 # CONFIG_PACKAGE_v2ray-core is not set
+# CONFIG_PACKAGE_luci-app-openclash is not set
 
 # =========================================================
-# 禁用旧广告 / 杂项插件
+# 禁用广告 / 杂项插件
 # =========================================================
 
 # CONFIG_PACKAGE_luci-app-adbyby-plus is not set
