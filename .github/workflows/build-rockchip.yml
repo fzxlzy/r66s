@@ -1,12 +1,19 @@
+
 name: build-rockchip
 
-permissions: write-all
+permissions:
+  contents: write
+  actions: write
 
 on:
   repository_dispatch:
   workflow_dispatch:
   schedule:
-    - cron: '0 20 * * 2'   # 每周三 04:00 北京时间（UTC 周二 20:00）
+    - cron: '0 20 * * 2'
+
+concurrency:
+  group: build-rockchip-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   REPO_URL: https://github.com/openwrt/openwrt
@@ -19,17 +26,23 @@ env:
   ENV_SH: scripts/environment.sh
   SETTINGS_SH: scripts/init-settings.sh
 
-  UPLOAD_BIN_DIR: false
-  UPLOAD_FIRMWARE: false
-  UPLOAD_RELEASE: true
+  UPLOAD_BIN_DIR: 'false'
+  UPLOAD_FIRMWARE: 'false'
+  UPLOAD_RELEASE: 'true'
+
   TZ: Asia/Shanghai
 
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 360
 
     steps:
-      - name: Free Disk Space (Ubuntu)
+      # ===================================================
+      # 初始化编译环境
+      # ===================================================
+
+      - name: Free Disk Space
         uses: jlumbroso/free-disk-space@main
         with:
           tool-cache: true
@@ -46,102 +59,414 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          chmod +x $FREE_DISK_SH && $FREE_DISK_SH || true
-          sudo -E apt-get -qq update -y
-          sudo -E apt-get -qq full-upgrade -y
-          chmod +x $ENV_SH && $ENV_SH
-          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc || true
+          set -e
+
+          if [ -f "$FREE_DISK_SH" ]; then
+            chmod +x "$FREE_DISK_SH"
+            "$FREE_DISK_SH" || true
+          fi
+
+          sudo -E apt-get -qq update
+
+          chmod +x "$ENV_SH"
+          "$ENV_SH"
+
           sudo timedatectl set-timezone "$TZ"
+
           docker image prune -a -f || true
           docker container prune -f || true
+
           sudo mkdir -p /workdir
-          sudo chown $USER:$USER /workdir
+          sudo chown "$USER:$USER" /workdir
 
       - name: 空间使用情况1
-        if: (!cancelled())
+        if: ${{ !cancelled() }}
         run: df -hT
+
+      # ===================================================
+      # OpenWrt 源码
+      # ===================================================
 
       - name: 克隆 OpenWrt 源码
         working-directory: /workdir
         run: |
-          git clone $REPO_URL openwrt
-          ln -sf /workdir/openwrt $GITHUB_WORKSPACE/openwrt
-          cd openwrt
-          git checkout $REPO_TAG
-          echo "当前源码版本："
-          git describe --tags --always
+          set -e
 
-      - name: 写入第三方 feeds（精简稳定版）
+          git clone \
+            --depth 1 \
+            --branch "$REPO_TAG" \
+            "$REPO_URL" openwrt
+
+          ln -sfn \
+            /workdir/openwrt \
+            "$GITHUB_WORKSPACE/openwrt"
+
+          cd openwrt
+
+          echo "===== 当前源码版本 ====="
+          git describe --tags --always
+          git rev-parse HEAD
+
+      # ===================================================
+      # 第三方软件源
+      # ===================================================
+
+      - name: 写入第三方 feeds
         run: |
-          cd /workdir/openwrt
+          cd openwrt
+
           cat >> feeds.conf.default <<'EOF'
 
-          # Nikki (Mihomo)
+          # Nikki / Mihomo
           src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
 
-          # SmartDNS / 其他常用 luci 扩展一般 feeds 自带
+          # PassWall dependencies
+          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
+
+          # PassWall2
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git
+
           EOF
 
-      - name: 开启缓存
+          cat feeds.conf.default
+
+      - name: 开启编译缓存
         uses: klever1988/cachewrtbuild@main
         with:
           ccache: 'true'
-          mixkey: 'openwrt-v25.12.4-r66s'
+          mixkey: 'openwrt-v25.12.4-r66s-fw4'
           prefix: ${{ github.workspace }}/openwrt
 
       - name: 更新并安装 feeds
         run: |
+          set -e
           cd openwrt
-          git clone --depth 1 https://github.com/Openwrt-Passwall/openwrt-passwall2.git package/passwall2
+
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: 添加 Argon 主题
+        run: |
+          set -e
+          cd openwrt
+
+          if ! find package feeds \
+            -type d \
+            -name luci-theme-argon \
+            -print -quit | grep -q .; then
+
+            git clone --depth 1 \
+              https://github.com/jerrykuku/luci-theme-argon.git \
+              package/luci-theme-argon
+          fi
+
+      # ===================================================
+      # 导入编译配置
+      # ===================================================
+
       - name: 导入配置
         run: |
-          [ -f $PLATFORM_FILE ] && cat $PLATFORM_FILE >> openwrt/.config
-          [ -f $CONFIG_FILE ] && cat $CONFIG_FILE >> openwrt/.config
+          set -e
+
+          test -f "$PLATFORM_FILE"
+          test -f "$CONFIG_FILE"
+
+          cat "$PLATFORM_FILE" "$CONFIG_FILE" \
+            > openwrt/.config
+
           cd openwrt
+
           make defconfig
 
-      - name: 执行自定义脚本（如存在）
+      - name: 执行自定义脚本
         run: |
+          set -e
           cd openwrt
-          [ -f "$GITHUB_WORKSPACE/$SETTINGS_SH" ] && chmod +x "$GITHUB_WORKSPACE/$SETTINGS_SH" && "$GITHUB_WORKSPACE/$SETTINGS_SH" || true
+
+          if [ -f "$GITHUB_WORKSPACE/$SETTINGS_SH" ]; then
+            chmod +x "$GITHUB_WORKSPACE/$SETTINGS_SH"
+            "$GITHUB_WORKSPACE/$SETTINGS_SH"
+          fi
+
           make defconfig
+
+      # ===================================================
+      # 编译前检查
+      # ===================================================
+
+      - name: 验证最终编译配置
+        run: |
+          set -e
+          cd openwrt
+
+          failed=0
+
+          echo "===== 设备配置检查 ====="
+
+          required_configs=(
+            CONFIG_TARGET_rockchip
+            CONFIG_TARGET_rockchip_armv8
+            CONFIG_TARGET_rockchip_armv8_DEVICE_fastrhino_r66s
+            CONFIG_TARGET_ROOTFS_EXT4FS
+          )
+
+          for cfg in "${required_configs[@]}"; do
+            if grep -Fxq "${cfg}=y" .config; then
+              echo "[PASS] $cfg"
+            else
+              echo "[FAIL] $cfg"
+              failed=1
+            fi
+          done
+
+          echo "===== 核心软件包检查 ====="
+
+          required_packages=(
+            firewall4
+            nftables-json
+            kmod-nft-core
+            kmod-nft-nat
+            kmod-nft-tproxy
+            kmod-nft-socket
+            kmod-tun
+            nikki
+            luci-app-nikki
+            luci-app-passwall2
+            dnsmasq-full
+            smartdns
+            luci-app-smartdns
+            zerotier
+            luci
+          )
+
+          for pkg in "${required_packages[@]}"; do
+            if grep -Fxq "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "[PASS] $pkg"
+            else
+              echo "[FAIL] $pkg"
+              failed=1
+            fi
+          done
+
+          echo "===== 旧防火墙检查 ====="
+
+          if grep -Eq \
+            '^CONFIG_PACKAGE_firewall=[ym]$' .config; then
+            echo "[FAIL] firewall3 is enabled"
+            failed=1
+          else
+            echo "[PASS] firewall3 is disabled"
+          fi
+
+          echo "===== DNS 冲突检查 ====="
+
+          if grep -Fxq \
+            'CONFIG_PACKAGE_dnsmasq=y' .config; then
+            echo "[FAIL] dnsmasq conflicts with dnsmasq-full"
+            failed=1
+          fi
+
+          echo "===== 可选插件检查 ====="
+
+          optional_packages=(
+            luci-theme-argon
+            luci-app-accesscontrol
+            luci-app-autoreboot
+            luci-app-cpufreq
+            luci-app-diskman
+            luci-app-wol
+            luci-app-zerotier
+          )
+
+          for pkg in "${optional_packages[@]}"; do
+            if grep -Fxq "CONFIG_PACKAGE_${pkg}=y" .config; then
+              echo "[PASS] $pkg"
+            else
+              echo "[WARN] $pkg unavailable or disabled"
+            fi
+          done
+
+          ./scripts/diffconfig.sh \
+            > "$GITHUB_WORKSPACE/final-config.txt"
+
+          cp .config \
+            "$GITHUB_WORKSPACE/full-config.txt"
+
+          echo "===== Feeds 版本 ====="
+
+          for dir in feeds/*; do
+            if [ -d "$dir/.git" ]; then
+              printf '%s ' "$dir"
+              git -C "$dir" rev-parse HEAD
+            fi
+          done | tee "$GITHUB_WORKSPACE/feeds-version.txt"
+
+          if [ "$failed" -ne 0 ]; then
+            echo "核心配置验证失败，终止编译"
+            exit 1
+          fi
+
+          echo "===== 配置验证通过 ====="
+
+      - name: 上传编译配置
+        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: OpenWrt_config_R66S_${{ github.run_number }}
+          path: |
+            final-config.txt
+            full-config.txt
+            feeds-version.txt
+          if-no-files-found: warn
+
+      # ===================================================
+      # 下载源码
+      # ===================================================
 
       - name: 下载源码包
         run: |
+          set -e
           cd openwrt
-          make download -j8
-          find dl -size -1024c -exec ls -l {} \;
-          find dl -size -1024c -exec rm -f {} \;
+
+          make download -j8 || make download -j1 V=s
+
+          find dl -type f -size -1024c -print
+          find dl -type f -size -1024c -delete
 
       - name: 空间使用情况2
-        if: (!cancelled())
+        if: ${{ !cancelled() }}
         run: df -hT
+
+      # ===================================================
+      # 编译固件
+      # ===================================================
 
       - name: 编译固件
         id: compile
         run: |
+          set -e
           cd openwrt
-          echo -e "$(($(nproc)+1)) thread compile"
-          make -j$(($(nproc)+1)) || make -j1 V=s
-          echo "status=success" >> $GITHUB_OUTPUT
+
+          THREADS=$(($(nproc)+1))
+
+          echo "使用 ${THREADS} 线程编译"
+
+          make -j"$THREADS" || make -j1 V=s
+
+          echo "status=success" >> "$GITHUB_OUTPUT"
 
       - name: 空间使用情况3
-        if: (!cancelled())
+        if: ${{ !cancelled() }}
         run: df -hT
+
+      # ===================================================
+      # 固件验证
+      # ===================================================
+
+      - name: 验证固件实际软件包
+        if: steps.compile.outputs.status == 'success'
+        run: |
+          set -e
+
+          cd openwrt/bin/targets/rockchip/armv8
+
+          shopt -s nullglob
+
+          manifests=(*fastrhino_r66s*.manifest)
+
+          if [ "${#manifests[@]}" -eq 0 ]; then
+            echo "[FAIL] 未找到 R66S 固件 manifest"
+            exit 1
+          fi
+
+          required_packages=(
+            firewall4
+            nftables-json
+            kmod-nft-core
+            kmod-nft-tproxy
+            kmod-nft-socket
+            nikki
+            luci-app-nikki
+            luci-app-passwall2
+            dnsmasq-full
+            smartdns
+            zerotier
+          )
+
+          for manifest in "${manifests[@]}"; do
+
+            echo "===== 检查 $manifest ====="
+
+            for pkg in "${required_packages[@]}"; do
+
+              if awk -v pkg="$pkg" \
+                '$1 == pkg {found=1} END {exit !found}' \
+                "$manifest"; then
+
+                echo "[PASS] $pkg"
+
+              else
+
+                echo "[FAIL] $pkg"
+                exit 1
+
+              fi
+
+            done
+
+            if grep -Eq '^firewall[[:space:]]' "$manifest"; then
+              echo "[FAIL] 固件包含 firewall3"
+              exit 1
+            fi
+
+          done
+
+          echo "===== 固件软件包验证通过 ====="
+
+      # ===================================================
+      # 整理固件
+      # ===================================================
 
       - name: 整理固件文件
         id: organize
         if: steps.compile.outputs.status == 'success'
         run: |
-          cd openwrt/bin/targets/*/*
-          rm -rf packages
-          rm -f *.buildinfo *.json *.manifest sha256sums
-          echo "FIRMWARE=$PWD" >> $GITHUB_ENV
-          echo "status=success" >> $GITHUB_OUTPUT
+          set -e
+
+          SOURCE="$GITHUB_WORKSPACE/openwrt/bin/targets/rockchip/armv8"
+          DEST="$GITHUB_WORKSPACE/firmware"
+
+          mkdir -p "$DEST"
+
+          find "$SOURCE" \
+            -maxdepth 1 \
+            -type f \
+            -exec cp -t "$DEST" {} +
+
+          cp "$GITHUB_WORKSPACE/final-config.txt" "$DEST/"
+          cp "$GITHUB_WORKSPACE/full-config.txt" "$DEST/"
+          cp "$GITHUB_WORKSPACE/feeds-version.txt" "$DEST/"
+
+          cd "$DEST"
+
+          rm -f sha256sums
+
+          find . -maxdepth 1 \
+            -type f \
+            ! -name sha256sums \
+            -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            > sha256sums
+
+          echo "FIRMWARE=$DEST" >> "$GITHUB_ENV"
+          echo "status=success" >> "$GITHUB_OUTPUT"
+
           ls -lh
+
+      # ===================================================
+      # 上传编译产物
+      # ===================================================
 
       - name: 上传 bin 目录
         uses: actions/upload-artifact@v4
@@ -152,37 +477,66 @@ jobs:
 
       - name: 上传固件目录
         uses: actions/upload-artifact@v4
-        if: env.UPLOAD_FIRMWARE == 'true' && steps.organize.outputs.status == 'success' && !cancelled()
+        if: steps.organize.outputs.status == 'success' && env.UPLOAD_FIRMWARE == 'true'
         with:
           name: OpenWrt_firmware_R66S_${{ github.run_number }}
           path: ${{ env.FIRMWARE }}
 
+      # ===================================================
+      # 发布 Release
+      # ===================================================
+
       - name: 生成发布标签
         id: tag
-        if: env.UPLOAD_RELEASE == 'true' && steps.compile.outputs.status == 'success' && !cancelled()
+        if: steps.organize.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true'
         run: |
-          echo "OpenWrt 官方 v25.12.4 / rockchip / FastRhino R66S / ext4 自用稳定版" > release.txt
-          echo "" >> release.txt
-          echo "- 基于 OpenWrt v25.12.4" >> release.txt
-          echo "- 目标设备：FastRhino R66S" >> release.txt
-          echo "- 文件系统：ext4" >> release.txt
-          echo "- 适合 TF 卡长期自用，支持保存配置" >> release.txt
-          echo "release_tag=$(date +"%Y.%m.%d_OpenWrt_R66S")" >> $GITHUB_OUTPUT
-          echo "status=success" >> $GITHUB_OUTPUT
+          cat > release.txt <<EOF
+          # OpenWrt R66S 自用稳定版
+
+          - OpenWrt 版本：${REPO_TAG}
+          - 目标设备：FastRhino R66S
+          - CPU 架构：ARM64
+          - 文件系统：ext4
+          - 根分区：2048MB
+          - 防火墙：firewall4 / nftables
+          - 软件包管理器：APK
+          - 代理插件：Nikki / PassWall2
+          - DNS：dnsmasq-full / SmartDNS
+          - 远程组网：ZeroTier
+          - 编译编号：${GITHUB_RUN_NUMBER}
+          - 编译时间：$(date '+%Y-%m-%d %H:%M:%S')
+
+          ## 注意事项
+
+          - 从 LEDE 或旧版 OpenWrt 迁移建议全新安装。
+          - Nikki 和 PassWall2 不建议同时开启透明代理。
+          - 请使用 sha256sums 校验固件完整性。
+          - manifest 为实际集成的软件包清单。
+          EOF
+
+          echo "release_tag=$(date +'%Y.%m.%d')_OpenWrt_R66S_${GITHUB_RUN_NUMBER}_${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+
+          echo "status=success" >> "$GITHUB_OUTPUT"
 
       - name: 上传固件到 Release
+        id: release
         uses: softprops/action-gh-release@v2
-        if: steps.tag.outputs.status == 'success' && !cancelled()
+        if: steps.tag.outputs.status == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.tag.outputs.release_tag }}
           body_path: release.txt
           files: ${{ env.FIRMWARE }}/*
+          fail_on_unmatched_files: true
+
+      # ===================================================
+      # 清理历史记录
+      # ===================================================
 
       - name: 删除旧 Release
         uses: dev-drprasad/delete-older-releases@v0.3.4
-        if: steps.compile.outputs.status == 'success' && env.UPLOAD_RELEASE == 'true' && !cancelled()
+        if: steps.release.outcome == 'success'
         with:
           keep_latest: 10
           delete_tags: true
@@ -191,6 +545,7 @@ jobs:
 
       - name: 删除旧工作流记录
         uses: Mattraks/delete-workflow-runs@v2
+        if: ${{ success() }}
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
