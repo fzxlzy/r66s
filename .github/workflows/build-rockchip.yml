@@ -1,4 +1,3 @@
-
 name: build-rockchip
 
 permissions:
@@ -108,39 +107,60 @@ jobs:
       # 第三方软件源
       # ===================================================
 
-      - name: 写入第三方 feeds
-        run: |
-          cd openwrt
-
-          cat >> feeds.conf.default <<'EOF'
-
-          # Nikki / Mihomo
-          src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git
-
-          # PassWall dependencies
-          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git
-
-          # PassWall2
-          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git
-
-          EOF
-
-          cat feeds.conf.default
-
       - name: 开启编译缓存
         uses: klever1988/cachewrtbuild@main
         with:
           ccache: 'true'
-          mixkey: 'openwrt-v25.12.4-r66s-fw4'
+          mixkey: 'openwrt-v25.12.4-r66s-fw4-meta-v2'
           prefix: ${{ github.workspace }}/openwrt
 
-      - name: 更新并安装 feeds
+      - name: 写入固定版本第三方 feeds
         run: |
-          set -e
+          set -euo pipefail
           cd openwrt
+          cp feeds.conf.default feeds.conf
+          cat >> feeds.conf <<'EOF'
 
+          src-git nikki https://github.com/nikkinikki-org/OpenWrt-nikki.git^2f47af550bc2562f103b4966f494e456b0e0b931
+          src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git^2aa6a1db882bc0d3d00d2a74d39c343b4dbcebbe
+          src-git passwall2 https://github.com/Openwrt-Passwall/openwrt-passwall2.git^54856294f61fae9bf7e8ae16d43db79a7cb5bd40
+
+          EOF
+          cat feeds.conf
+
+      - name: 更新 feeds 并排除 Mihomo Alpha
+        run: |
+          set -euo pipefail
+          cd openwrt
           ./scripts/feeds update -a
+
+          # 固定来源验证；禁止缓存或分支更新悄悄改变版本
+          test "$(git -C feeds/nikki rev-parse HEAD)" = 2f47af550bc2562f103b4966f494e456b0e0b931
+          test "$(git -C feeds/passwall_packages rev-parse HEAD)" = 2aa6a1db882bc0d3d00d2a74d39c343b4dbcebbe
+          test "$(git -C feeds/passwall2 rev-parse HEAD)" = 54856294f61fae9bf7e8ae16d43db79a7cb5bd40
+
+          # 在临时编译 checkout 中只保留稳定版 meta。
+          # 先从固定 commit 恢复 alpha 的定义，避免缓存影响判断。
+          git -C feeds/nikki restore --source=HEAD -- mihomo-alpha
+          grep -Eq 'CONFLICTS:=[[:space:]]*mihomo-meta' feeds/nikki/mihomo-alpha/Makefile
+          grep -Eq 'CONFLICTS:=[[:space:]]*mihomo-alpha' feeds/nikki/mihomo-meta/Makefile
+          grep -Eq 'PROVIDES:=[[:space:]]*mihomo' feeds/nikki/mihomo-meta/Makefile
+          rm -f package/feeds/nikki/mihomo-alpha
+          rm -rf feeds/nikki/mihomo-alpha
+          rm -rf feeds/nikki.tmp
+          ./scripts/feeds update -i nikki
+
+          if grep -q '^Package: mihomo-alpha$' feeds/nikki.index; then
+            echo "::error::Mihomo alpha still present in Nikki feed"
+            exit 1
+          fi
+          grep -q '^Package: mihomo-meta$' feeds/nikki.index
+
           ./scripts/feeds install -a
+          test -f package/feeds/nikki/mihomo-meta/Makefile
+          test ! -e package/feeds/nikki/mihomo-alpha
+          # 丢弃旧的 Kconfig / package metadata，不删除 dl / ccache
+          rm -rf tmp
 
       - name: 添加 Argon 主题
         run: |
@@ -173,7 +193,7 @@ jobs:
 
           cd openwrt
 
-          make defconfig
+          # 先执行自定义脚本，最终只生成一次有效配置
 
       - name: 执行自定义脚本
         run: |
@@ -185,7 +205,16 @@ jobs:
             "$GITHUB_WORKSPACE/$SETTINGS_SH"
           fi
 
-          make defconfig
+          set -o pipefail
+          make defconfig 2>&1 | tee "$GITHUB_WORKSPACE/defconfig.log"
+          if grep -qiE 'recursive dependency detected|error:' "$GITHUB_WORKSPACE/defconfig.log"; then
+            echo "::error::Kconfig error"
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*config PACKAGE_mihomo-alpha([[:space:]]|$)' tmp/.config-package.in; then
+            echo "::error::Mihomo alpha still present in generated Kconfig"
+            exit 1
+          fi
 
       # ===================================================
       # 编译前检查
@@ -203,8 +232,10 @@ jobs:
           required_configs=(
             CONFIG_TARGET_rockchip
             CONFIG_TARGET_rockchip_armv8
-            CONFIG_TARGET_rockchip_armv8_DEVICE_fastrhino_r66s
+            CONFIG_TARGET_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s
             CONFIG_TARGET_ROOTFS_EXT4FS
+            CONFIG_USE_APK
+            CONFIG_PACKAGE_luci-app-passwall2_Nftables_Transparent_Proxy
           )
 
           for cfg in "${required_configs[@]}"; do
@@ -226,6 +257,7 @@ jobs:
             kmod-nft-tproxy
             kmod-nft-socket
             kmod-tun
+            mihomo-meta
             nikki
             luci-app-nikki
             luci-app-passwall2
@@ -244,6 +276,16 @@ jobs:
               failed=1
             fi
           done
+
+          grep -Fxq 'CONFIG_TARGET_ROOTFS_PARTSIZE=2048' .config || failed=1
+          if grep -Eq '^CONFIG_PACKAGE_luci-app-passwall2_Iptables_Transparent_Proxy=y$|^CONFIG_PACKAGE_mihomo-alpha=[ym]$|^CONFIG_TARGET_ROOTFS_SQUASHFS=y$' .config; then
+            echo "[FAIL] unexpected alpha, iptables proxy or squashfs"
+            failed=1
+          fi
+          if grep -E '^CONFIG_TARGET_rockchip_armv8_DEVICE_.*=y$' .config | grep -Fvx 'CONFIG_TARGET_rockchip_armv8_DEVICE_lunzn_fastrhino-r66s=y'; then
+            echo "[FAIL] unexpected target device"
+            failed=1
+          fi
 
           echo "===== 旧防火墙检查 ====="
 
@@ -283,11 +325,12 @@ jobs:
             fi
           done
 
-          ./scripts/diffconfig.sh \
-            > "$GITHUB_WORKSPACE/final-config.txt"
-
-          cp .config \
-            "$GITHUB_WORKSPACE/full-config.txt"
+          cp .config "$GITHUB_WORKSPACE/full-config.txt"
+          ./scripts/diffconfig.sh > "$GITHUB_WORKSPACE/final-config.txt" 2> "$GITHUB_WORKSPACE/diffconfig-errors.log"
+          if grep -qiE 'recursive dependency detected|error:' "$GITHUB_WORKSPACE/diffconfig-errors.log"; then
+            cat "$GITHUB_WORKSPACE/diffconfig-errors.log"
+            exit 1
+          fi
 
           echo "===== Feeds 版本 ====="
 
@@ -314,6 +357,8 @@ jobs:
             final-config.txt
             full-config.txt
             feeds-version.txt
+            defconfig.log
+            diffconfig-errors.log
           if-no-files-found: warn
 
       # ===================================================
@@ -327,8 +372,7 @@ jobs:
 
           make download -j8 || make download -j1 V=s
 
-          find dl -type f -size -1024c -print
-          find dl -type f -size -1024c -delete
+          # 不按文件大小删除已校验的下载项
 
       - name: 空间使用情况2
         if: ${{ !cancelled() }}
@@ -369,7 +413,12 @@ jobs:
 
           shopt -s nullglob
 
-          manifests=(*fastrhino_r66s*.manifest)
+          manifests=(*lunzn_fastrhino-r66s.manifest)
+          images=(*lunzn_fastrhino-r66s-ext4-sysupgrade.img.gz)
+          if [ "${#images[@]}" -eq 0 ]; then
+            echo "::error::R66S ext4 image not found"
+            exit 1
+          fi
 
           if [ "${#manifests[@]}" -eq 0 ]; then
             echo "[FAIL] 未找到 R66S 固件 manifest"
@@ -382,6 +431,7 @@ jobs:
             kmod-nft-core
             kmod-nft-tproxy
             kmod-nft-socket
+            mihomo-meta
             nikki
             luci-app-nikki
             luci-app-passwall2
@@ -411,8 +461,8 @@ jobs:
 
             done
 
-            if grep -Eq '^firewall[[:space:]]' "$manifest"; then
-              echo "[FAIL] 固件包含 firewall3"
+            if grep -Eq '^(firewall|mihomo-alpha)[[:space:]]' "$manifest"; then
+              echo "[FAIL] 固件包含 firewall3 或 mihomo-alpha"
               exit 1
             fi
 
