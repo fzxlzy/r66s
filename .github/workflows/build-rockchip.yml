@@ -66,8 +66,6 @@ jobs:
             "$FREE_DISK_SH" || true
           fi
 
-          sudo -E apt-get -qq update
-
           chmod +x "$ENV_SH"
           "$ENV_SH"
 
