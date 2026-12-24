@@ -45,12 +45,12 @@ jobs:
       - name: Free Disk Space
         uses: jlumbroso/free-disk-space@main
         with:
-          tool-cache: true
+          tool-cache: false
           android: true
           dotnet: true
           haskell: true
-          large-packages: true
-          swap-storage: true
+          large-packages: false
+          swap-storage: false
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -60,22 +60,21 @@ jobs:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -e
-
+      
           if [ -f "$FREE_DISK_SH" ]; then
             chmod +x "$FREE_DISK_SH"
-            "$FREE_DISK_SH" || true
+            "$FREE_DISK_SH"
           fi
-
+      
           chmod +x "$ENV_SH"
           "$ENV_SH"
-
+      
           sudo timedatectl set-timezone "$TZ"
-
-          docker image prune -a -f || true
-          docker container prune -f || true
-
+      
           sudo mkdir -p /workdir
           sudo chown "$USER:$USER" /workdir
+      
+          df -hT
 
       - name: 空间使用情况1
         if: ${{ !cancelled() }}
