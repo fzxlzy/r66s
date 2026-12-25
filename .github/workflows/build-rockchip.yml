@@ -111,7 +111,7 @@ jobs:
         uses: klever1988/cachewrtbuild@main
         with:
           ccache: 'true'
-          mixkey: 'openwrt-v25.12.4-r66s-fw4-meta-v2'
+          mixkey: 'openwrt-v25.12.4-r66s-fw4-meta-go-v3'
           prefix: ${{ github.workspace }}/openwrt
 
       - name: 写入固定版本第三方 feeds
@@ -161,7 +161,64 @@ jobs:
           test ! -e package/feeds/nikki/mihomo-alpha
           # 丢弃旧的 Kconfig / package metadata，不删除 dl / ccache
           rm -rf tmp
+      # ===================================================
+      # 升级 OpenWrt Go 工具链
+      # ===================================================
 
+      - name: 升级 Golang 工具链
+        run: |
+          set -euo pipefail
+          cd openwrt
+
+          echo "===== 更新前 Golang 配置 ====="
+
+          grep -E 'GO_VERSION|PKG_VERSION' \
+            feeds/packages/lang/golang/golang1.26/Makefile || true
+
+          GO_TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$GO_TMP_DIR"' EXIT
+
+          git clone \
+            --depth 1 \
+            --branch openwrt-25.12 \
+            --filter=blob:none \
+            --sparse \
+            https://github.com/openwrt/packages.git \
+            "$GO_TMP_DIR"
+
+          git -C "$GO_TMP_DIR" sparse-checkout set lang/golang
+
+          GO_COMMIT="$(git -C "$GO_TMP_DIR" rev-parse HEAD)"
+
+          echo "===== Golang 来源 ====="
+          echo "$GO_COMMIT"
+
+          echo "$GO_COMMIT" \
+            > "$GITHUB_WORKSPACE/golang-source-version.txt"
+
+          # 仅替换 Golang，不升级其他官方软件包
+          rm -rf feeds/packages/lang/golang
+
+          cp -a \
+            "$GO_TMP_DIR/lang/golang" \
+            feeds/packages/lang/golang
+
+          # 重新生成 feed 索引和软件包链接
+          rm -rf feeds/packages.tmp
+
+          ./scripts/feeds update -i packages
+          ./scripts/feeds install -a -p packages
+
+          rm -rf tmp
+
+          echo "===== 更新后 Golang 配置 ====="
+
+          cat feeds/packages/lang/golang/golang-values.mk \
+            | grep GO_DEFAULT_VERSION
+
+          cat feeds/packages/lang/golang/golang1.26/Makefile
+
+          echo "===== Golang 工具链源码更新完成 ====="
       - name: 添加 Argon 主题
         run: |
           set -e
@@ -377,7 +434,36 @@ jobs:
       - name: 空间使用情况2
         if: ${{ !cancelled() }}
         run: df -hT
+        
+      - name: 编译并验证 Golang 工具链
+        run: |
+          set -euo pipefail
+          cd openwrt
 
+          echo "===== 编译 Golang Host ====="
+
+          make package/feeds/packages/golang/host/compile \
+            -j"$(nproc)" V=s
+
+          GO_BIN="staging_dir/hostpkg/lib/go-1.26/bin/go"
+
+          test -x "$GO_BIN"
+
+          GO_VERSION="$("$GO_BIN" version | awk '{print $3}')"
+          GO_VERSION="${GO_VERSION#go}"
+
+          echo "当前 Go 版本: $GO_VERSION"
+
+          if ! dpkg --compare-versions \
+            "$GO_VERSION" ge "1.26.11"; then
+
+            echo "::error::Go 版本低于 1.26.11"
+            exit 1
+
+          fi
+
+          echo "===== Go 工具链验证通过 ====="
+      
       # ===================================================
       # 编译固件
       # ===================================================
